@@ -1,0 +1,41 @@
+services:
+  app:
+    build:
+      context: .
+      target: runner
+    ports:
+      - "127.0.0.1:${APP_PORT:-3001}:3000"
+    environment:
+      AUTH_SECRET: "${AUTH_SECRET:?Set AUTH_SECRET in .env}"
+      REALTIME_SECRET: "${REALTIME_SECRET:?Set REALTIME_SECRET in .env}"
+      INITIAL_ADMIN_PASSWORD: "${INITIAL_ADMIN_PASSWORD:?Set INITIAL_ADMIN_PASSWORD in .env}"
+      REALTIME_URL: http://realtime:3002
+    volumes:
+      - bidding_data:/app/data
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,mode=1777
+      - /app/.next/cache:rw,noexec,nosuid,size=64m,uid=1000,gid=1000,mode=0755
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      realtime:
+        condition: service_healthy
+    restart: unless-stopped
+    init: true
+  realtime:
+    build:
+      context: .
+      target: realtime
+    environment:
+      REALTIME_SECRET: "${REALTIME_SECRET:?Set REALTIME_SECRET in .env}"
+      APP_ORIGIN: "${APP_ORIGIN:?Set APP_ORIGIN to the browser origin}"
+      APP_URL: http://app:3000
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    init: true
+
+volumes:
+  bidding_data:

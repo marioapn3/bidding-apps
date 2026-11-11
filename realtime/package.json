@@ -1,0 +1,11 @@
+{
+  "name": "asset-bidding-realtime",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node start.mjs"
+  },
+  "dependencies": {
+    "socket.io": "^4.8.4"
+  }
+}

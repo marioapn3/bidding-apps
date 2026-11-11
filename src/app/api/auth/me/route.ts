@@ -1,0 +1,10 @@
+import { requireUser, jsonError } from "@/lib/auth";
+
+export async function GET() {
+  try {
+    const u = await requireUser();
+    return Response.json({ id: u.id, role: u.role, full_name: u.full_name, username: u.username, email: u.email });
+  } catch (e) {
+    return jsonError(e);
+  }
+}

@@ -1,0 +1,11 @@
+node_modules
+.next
+data
+.git
+.env*
+!.env.example
+*.log
+*.tsbuildinfo
+tests
+outputs
+realtime/node_modules
