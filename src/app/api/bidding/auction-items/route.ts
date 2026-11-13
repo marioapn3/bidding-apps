@@ -1,46 +1,75 @@
 import { db } from "@/lib/db";
 import { requireUser, jsonError } from "@/lib/auth";
-import { effectiveStatus } from "@/lib/bid";
+import { tick, STOCK_SQL } from "@/lib/bid";
 
-// GET /api/bidding/auction-items?status=live|upcoming|ended|mine&q=
 export async function GET(req: Request) {
   try {
     const user = await requireUser();
+    tick();
     const url = new URL(req.url);
     const status = url.searchParams.get("status") || "live";
-    const q = (url.searchParams.get("q") || "").toLowerCase();
-    const rows = db.prepare(
-      `SELECT ai.id, ai.current_highest_bid, ai.total_bids, ai.starting_bid, ai.minimum_increment, ai.quantity, ai.status item_status,
-              ast.unit, ast.manufacturer, ast.model, ast.serial_number, ast.used_price, ast.holder,
-              au.id auction_id, au.name auction_name, au.start_at, au.end_at, au.status auction_status,
-              (SELECT image_url FROM asset_images i WHERE i.asset_id = ast.id LIMIT 1) AS image_url,
-              (SELECT MAX(b.bid_amount) FROM bids b WHERE b.auction_item_id = ai.id AND b.bidder_id = ?) AS my_highest
-       FROM auction_items ai
-       JOIN assets ast ON ai.asset_id = ast.id
-       JOIN auctions au ON ai.auction_id = au.id
-       WHERE au.status != 'DRAFT' AND ai.status != 'CANCELLED'
-       ORDER BY au.end_at ASC`
-    ).all(user.id) as Array<Record<string, unknown>>;
-
-    let mineIds: Set<string> | null = null;
-    if (status === "mine") {
-      mineIds = new Set(db.prepare("SELECT DISTINCT auction_item_id id FROM bids WHERE bidder_id = ?").all(user.id).map((r) => (r as { id: string }).id));
+    let rows = db
+      .prepare(
+        `SELECT ai.id,ai.starting_bid,ai.quantity,ai.total_bids,ast.unit,ast.manufacturer,ast.model,ast.description,ast.category,ast.limit_label,ast.placement,
+      au.name auction_name,au.start_at,au.end_at,au.status effective_status,
+      (SELECT image_url FROM asset_images WHERE asset_id=ast.id LIMIT 1) image_url,
+      b.bid_amount my_amount,b.quantity my_quantity,${STOCK_SQL} remaining_quantity
+      FROM auction_items ai JOIN assets ast ON ast.id=ai.asset_id JOIN auctions au ON au.id=ai.auction_id
+      LEFT JOIN current_bids b ON b.auction_item_id=ai.id AND b.bidder_id=?
+      WHERE au.rules_version=2 AND au.status NOT IN ('DRAFT','CANCELLED','SKIPPED') ORDER BY au.end_at,ast.unit`,
+      )
+      .all(user.id) as Record<string, unknown>[];
+    if (status === "upcoming") {
+      const next = db
+        .prepare(
+          "SELECT id FROM auctions WHERE rules_version=2 AND status='SCHEDULED' ORDER BY period_no LIMIT 1",
+        )
+        .get() as { id: string } | undefined;
+      rows = next
+        ? (db
+            .prepare(
+              `SELECT NULL id,ast.used_price starting_bid,${STOCK_SQL} quantity,${STOCK_SQL} remaining_quantity,0 total_bids,
+        ast.unit,ast.manufacturer,ast.model,ast.description,ast.category,ast.limit_label,ast.placement,
+        au.name auction_name,au.start_at,au.end_at,au.status effective_status,NULL my_amount,NULL my_quantity,
+        (SELECT image_url FROM asset_images WHERE asset_id=ast.id LIMIT 1) image_url
+        FROM assets ast CROSS JOIN auctions au WHERE au.id=? AND ast.status IN ('READY','AUCTION_ENDED')
+        AND ast.used_price IS NOT NULL AND ast.limit_label IS NOT NULL AND TRIM(COALESCE(ast.description,''))!=''
+        AND EXISTS(SELECT 1 FROM asset_images WHERE asset_id=ast.id) AND ${STOCK_SQL}>0 ORDER BY ast.unit`,
+            )
+            .all(next.id) as Record<string, unknown>[])
+        : [];
     }
-
-    const out = rows.filter((r) => {
-      const st = effectiveStatus({ ...r, status: r.auction_status } as never);
-      r.effective_status = st;
-      if (status === "live" && st !== "LIVE") return false;
-      if (status === "upcoming" && st !== "SCHEDULED") return false;
-      if (status === "ended" && !["ENDED", "FINALIZED"].includes(st)) return false;
-      if (status === "mine" && !mineIds!.has(r.id as string)) return false;
-      if (q) {
-        const hay = `${r.unit} ${r.manufacturer} ${r.model} ${r.serial_number ?? ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+    const q = (url.searchParams.get("q") || "").toLowerCase();
+    const limit = url.searchParams.get("limit");
+    const category = url.searchParams.get("category");
+    const min = Number(url.searchParams.get("min") || 0);
+    const max = Number(url.searchParams.get("max") || Number.MAX_SAFE_INTEGER);
+    return Response.json({
+      items: rows.filter(
+        (r) =>
+          (status === "mine"
+            ? r.my_amount != null
+            : status === "ended"
+              ? ["ENDED", "FINALIZED"].includes(String(r.effective_status))
+              : r.effective_status ===
+                (status === "upcoming" ? "SCHEDULED" : "LIVE")) &&
+          (!q ||
+            `${r.unit} ${r.manufacturer} ${r.model ?? ""} ${r.placement ?? ""}`
+              .toLowerCase()
+              .includes(q)) &&
+          (!limit || r.limit_label === limit) &&
+          (!category || r.category === category) &&
+          Number(r.starting_bid) >= min &&
+          Number(r.starting_bid) <= max,
+      ),
+      categories: db
+        .prepare(
+          "SELECT DISTINCT category FROM assets WHERE category IS NOT NULL AND category!='' ORDER BY category",
+        )
+        .all()
+        .map((r) => (r as { category: string }).category),
+      server_time: new Date().toISOString(),
     });
-    return Response.json(out);
   } catch (e) {
     return jsonError(e);
   }

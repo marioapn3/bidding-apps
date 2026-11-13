@@ -1,45 +1,126 @@
 "use client";
-
 import { useState } from "react";
 import { api } from "@/lib/format";
 import "./login.css";
-
 export default function Login() {
+  const [register, setRegister] = useState(false);
+  const [name, setName] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
+  const [err, setErr] = useState("");
+  const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
-
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
-    setError("");
+    setErr("");
+    setMsg("");
     try {
-      const u = await api("/api/auth/login", { method: "POST", body: JSON.stringify({ username, password }) });
-      window.location.href = u.role === "SUPERADMIN" ? "/admin" : "/bid";
-    } catch (err) {
-      setError((err as Error).message);
+      if (register) {
+        const d = await api("/api/auth/register", {
+          method: "POST",
+          body: JSON.stringify({ full_name: name, phone: username, password }),
+        });
+        setMsg(d.message);
+        setRegister(false);
+        setPassword("");
+      } else {
+        const u = await api("/api/auth/login", {
+          method: "POST",
+          body: JSON.stringify({ username, password }),
+        });
+        window.location.href = u.role === "SUPERADMIN" ? "/admin" : "/bid";
+      }
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
       setBusy(false);
     }
   }
-
   return (
     <main className="login-wrap">
       <div className="login-content">
-        <div className="login-brand"><span className="login-mark" aria-hidden="true">ab</span><span>Asset Bidding<small>Lelang aset perusahaan</small></span></div>
+        <div className="login-brand">
+          <span className="login-mark" aria-hidden="true">
+            ab
+          </span>
+          <span>
+            Papandayan<small>Lelang aset perusahaan · WIB</small>
+          </span>
+        </div>
         <form onSubmit={submit} className="login-form" aria-busy={busy}>
-          <header><p className="login-eyebrow">YOUR WORKSPACE</p><h1>Welcome back</h1><p>Sign in to access your bidding workspace.</p></header>
-          {error && <div id="login-error" className="err" role="alert">{error}</div>}
-          <label htmlFor="username">Username</label>
-          <input id="username" value={username} onChange={(e) => setUsername(e.target.value)} autoFocus autoComplete="username" placeholder="Enter your username" aria-describedby={error ? "login-error" : undefined} required />
+          <header>
+            <h1>{register ? "Daftar bidder" : "Masuk"}</h1>
+            <p>
+              {register
+                ? "Satu orang satu akun. Akun diverifikasi admin sebelum bisa bidding."
+                : "Gunakan nomor WhatsApp dan password. Admin dan akun lama dapat memakai username."}
+            </p>
+          </header>
+          {err && (
+            <div className="err" role="alert">
+              {err}
+            </div>
+          )}
+          {msg && (
+            <div className="ok" role="status">
+              {msg}
+            </div>
+          )}
+          {register && (
+            <>
+              <label htmlFor="full-name">Nama lengkap</label>
+              <input
+                id="full-name"
+                required
+                minLength={3}
+                autoComplete="name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </>
+          )}
+          <label htmlFor="username">
+            {register ? "Nomor WhatsApp" : "Nomor WhatsApp / username"}
+          </label>
+          <input
+            id="username"
+            required
+            autoComplete="username"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            placeholder="0812… / 62812…"
+          />
           <label htmlFor="password">Password</label>
-          <input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" placeholder="Enter your password" aria-describedby={error ? "login-error" : undefined} required />
-          <button className="btn accent" disabled={busy} aria-busy={busy}>
-            {busy ? "Signing in..." : "Sign in"}
+          <input
+            id="password"
+            required
+            type="password"
+            minLength={register ? 8 : undefined}
+            autoComplete={register ? "new-password" : "current-password"}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+          <button className="btn primary" disabled={busy}>
+            {busy ? "Memproses…" : register ? "Daftar" : "Masuk"}
           </button>
-          <p className="login-help">Accounts are provided by your Superadmin.<br />Contact them if you need access.</p>
+          <button
+            className="btn"
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setRegister(!register);
+              setErr("");
+              setMsg("");
+            }}
+          >
+            {register ? "Sudah punya akun? Masuk" : "Daftar akun bidder"}
+          </button>
+          <p className="login-help">
+            Tidak memerlukan KTP atau rekening pribadi. Hubungi admin jika
+            memerlukan pemeriksaan akun.
+          </p>
         </form>
-        <p className="login-footer">Internal asset auction workspace</p>
       </div>
     </main>
   );

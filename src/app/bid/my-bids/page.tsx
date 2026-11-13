@@ -1,43 +1,84 @@
 "use client";
-
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { api, fmtRp, fmtDT } from "@/lib/format";
 import { useRealtimeRefresh } from "@/components/RealtimeProvider";
-import { api, fmtRp, fmtDT, badge } from "@/lib/format";
-
-type Row = { item_id: string; unit: string; quantity: number; auction_name: string; auction_status: string; current_highest_bid: number; my_latest: number; my_latest_at: string; my_count: number; my_status: string };
-
+type Row = {
+  item_id: string;
+  unit: string;
+  limit_label: string;
+  auction_name: string;
+  auction_status: string;
+  bid_amount: number;
+  quantity: number;
+  created_at: string;
+  my_status: string;
+  released_at: string | null;
+};
 export default function MyBidsPage() {
   const [rows, setRows] = useState<Row[]>([]);
-  const [ready, setReady] = useState(false);
-
-  const load = () => api("/api/bidding/my-bids").then(setRows).catch(() => {}).finally(() => setReady(true));
-  useEffect(() => { load(); }, []);
+  const [err, setErr] = useState("");
+  const load = () =>
+    api("/api/bidding/my-bids")
+      .then(setRows)
+      .catch((e) => setErr(e.message));
+  useEffect(() => {
+    load();
+  }, []);
   useRealtimeRefresh(["auctions", "assets"], load);
-
   return (
     <>
-      <h1>My Bids</h1>
-      {rows.length ? (
-        <table className="wrap">
-          <thead><tr><th>Asset</th><th>Qty</th><th>Auction</th><th>My latest bid / unit</th><th>Current highest / unit</th><th>My bids</th><th>Last bid at</th><th>My status</th><th>Auction status</th></tr></thead>
+      <h1>Tawaran saya</h1>
+      <p>
+        Setiap periode hanya satu tawaran aktif Limit Yes. Anda boleh menawar
+        banyak barang Limit No.
+      </p>
+      {err && <p role="alert">{err}</p>}
+      {rows
+        .filter((r) => r.limit_label === "Yes" && r.auction_status === "LIVE")
+        .map((r) => (
+          <div className="info" key={r.item_id}>
+            Limit Yes aktif:{" "}
+            <Link href={`/bid/items/${r.item_id}`}>{r.unit}</Link>. Batalkan
+            tawaran ini sebelum pindah ke barang Limit Yes lain.
+          </div>
+        ))}
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Barang</th>
+              <th>Periode</th>
+              <th>Limit</th>
+              <th>Harga saya / unit</th>
+              <th>Qty diminta</th>
+              <th>Terakhir diubah WIB</th>
+              <th>Status</th>
+            </tr>
+          </thead>
           <tbody>
             {rows.map((r) => (
               <tr key={r.item_id}>
-                <td><Link href={`/bid/items/${r.item_id}`}>{r.unit}</Link></td>
-                <td>{r.quantity}</td>
+                <td>
+                  <Link href={`/bid/items/${r.item_id}`}>{r.unit}</Link>
+                </td>
                 <td>{r.auction_name}</td>
-                <td>{fmtRp(r.my_latest)}</td>
-                <td>{fmtRp(r.current_highest_bid)}</td>
-                <td>{r.my_count}</td>
-                <td>{fmtDT(r.my_latest_at)}</td>
-                <td><span className={`badge ${badge(r.my_status)}`}>{r.my_status}</span></td>
-                <td><span className={`badge ${badge(r.auction_status)}`}>{r.auction_status}</span></td>
+                <td>{r.limit_label}</td>
+                <td>{fmtRp(r.bid_amount)}</td>
+                <td>{r.quantity}</td>
+                <td>{fmtDT(r.created_at)}</td>
+                <td>
+                  {!r.released_at &&
+                  ["ENDED", "FINALIZED"].includes(r.auction_status)
+                    ? "Menunggu pengumuman"
+                    : r.my_status}
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
-      ) : ready ? <div className="empty"><b>No bids yet</b>Open a live auction and place your first bid; it will show here with your current status.</div> : <p className="loading">Loading your bids...</p>}
+      </div>
+      {!rows.length && <p>Belum ada tawaran aktif.</p>}
     </>
   );
 }

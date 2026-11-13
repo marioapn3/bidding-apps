@@ -13,7 +13,9 @@ function sign(data: string) {
 }
 
 export function createToken(s: Session) {
-  const payload = Buffer.from(JSON.stringify({ ...s, exp: Date.now() + 7 * 864e5 })).toString("base64url");
+  const payload = Buffer.from(
+    JSON.stringify({ ...s, exp: Date.now() + 7 * 864e5 }),
+  ).toString("base64url");
   return `${payload}.${sign(payload)}`;
 }
 
@@ -37,13 +39,19 @@ export async function getSession(): Promise<Session | null> {
 
 export function setSessionCookie(res: Response, s: Session) {
   const headers = new Headers(res.headers);
-  headers.append("Set-Cookie", `session=${createToken(s)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 86400}`);
+  headers.append(
+    "Set-Cookie",
+    `session=${createToken(s)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 86400}`,
+  );
   return new Response(res.body, { status: res.status, headers });
 }
 
 export function clearSessionCookie(res: Response) {
   const headers = new Headers(res.headers);
-  headers.append("Set-Cookie", "session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+  headers.append(
+    "Set-Cookie",
+    "session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+  );
   return new Response(res.body, { status: res.status, headers });
 }
 
@@ -59,9 +67,19 @@ export async function requireUser() {
   const s = await getSession();
   if (!s) throw new ApiError(401, "Not authenticated");
   const user = db.prepare("SELECT * FROM users WHERE id = ?").get(s.uid) as
-    | { id: string; role: string; status: string; full_name: string; username: string; email: string | null }
+    | {
+        id: string;
+        role: string;
+        status: string;
+        full_name: string;
+        username: string;
+        email: string | null;
+        phone: string | null;
+        verified_at: string | null;
+      }
     | undefined;
-  if (!user || user.status !== "ACTIVE") throw new ApiError(401, "Account is inactive");
+  if (!user || user.status !== "ACTIVE")
+    throw new ApiError(401, "Account is inactive");
   return user;
 }
 
@@ -76,8 +94,14 @@ export function jsonError(e: unknown) {
     return Response.json({ error: e.message }, { status: e.status });
   }
   if (e instanceof RateLimitError) {
-    return Response.json({ error: "Too many requests. Please slow down." }, { status: 429 });
+    return Response.json(
+      { error: "Too many requests. Please slow down." },
+      { status: 429 },
+    );
   }
   console.error(e);
-  return Response.json({ error: "Unable to process request. Please try again." }, { status: 500 });
+  return Response.json(
+    { error: "Unable to process request. Please try again." },
+    { status: 500 },
+  );
 }
