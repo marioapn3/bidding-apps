@@ -68,10 +68,12 @@ export default function MyBidsPage() {
                 <td>{r.quantity}</td>
                 <td>{fmtDT(r.created_at)}</td>
                 <td>
-                  {!r.released_at &&
-                  ["ENDED", "FINALIZED"].includes(r.auction_status)
-                    ? "Menunggu pengumuman"
-                    : r.my_status}
+                  {r.my_status === "PENDING_APPROVAL" ? "Perlu persetujuan"
+                    : r.my_status === "REJECTED" ? "Ditolak admin"
+                    : r.my_status === "REVIEW_EXPIRED" ? "Batas persetujuan lewat"
+                    : !r.released_at && ["ENDED", "FINALIZED"].includes(r.auction_status)
+                      ? "Menunggu pengumuman"
+                      : r.my_status}
                 </td>
               </tr>
             ))}

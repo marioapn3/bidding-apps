@@ -182,6 +182,45 @@ function fixture(t) {
   };
 }
 
+test("item detail ranks active bids separately from the bid history", async (t) => {
+  const f = fixture(t);
+  const a = f.user("A");
+  const b = f.user("B");
+  const asset = f.asset("Monitor", "No", 3);
+  f.open();
+  const { id } = f.item(asset);
+  f.as(b);
+  const { GET } = f.load("src/app/api/bidding/auction-items/[id]/route.ts");
+  const detail = async () => {
+    const response = await GET(new Request("http://localhost"), {
+      params: Promise.resolve({ id }),
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const allocations = async () =>
+    (await detail()).provisional_winners.map(({ bidder_name, quantity }) => [
+      bidder_name, quantity,
+    ]);
+
+  assert.deepEqual(await allocations(), []);
+  f.bid.placeBid(id, a, 600000, undefined, 2);
+  f.bid.placeBid(id, b, 600000, undefined, 3);
+  assert.deepEqual(await allocations(), [["A", 2], ["B", 1]]);
+  f.bid.placeBid(id, a, 700000, undefined, 1);
+  assert.deepEqual(await allocations(), [["A", 1], ["B", 2]]);
+  f.bid.placeBid(id, a, 0, undefined, 1, true);
+  assert.deepEqual(await allocations(), [["B", 3]]);
+  f.bid.placeBid(id, b, 0, undefined, 1, true);
+  assert.deepEqual(await allocations(), []);
+  const { bid_history } = await detail();
+  assert.deepEqual(
+    bid_history.map(({ action }) => action),
+    ["CANCEL", "CANCEL", "PLACE", "PLACE", "PLACE"],
+  );
+  assert.equal("leaders" in bid_history[0], false);
+});
+
 test("one active Limit Yes; cancel and switch; five Limit No bids coexist; only verified bidders", (t) => {
   const f = fixture(t);
   const a = f.user("A");
@@ -221,13 +260,13 @@ test("one active Limit Yes; cancel and switch; five Limit No bids coexist; only 
   );
 });
 
-test("reserve floor, 5000 increments, quantity, updates downward, exact server close, and idempotency", (t) => {
+test("positive 5000 increments, quantity, updates downward, exact server close, and idempotency", (t) => {
   const f = fixture(t);
   const u = f.user("A");
   const asset = f.asset("Gas", "No", 3);
   f.open();
   const id = f.item(asset).id;
-  for (const amount of [499999, 500001, NaN, Infinity, 500000.5])
+  for (const amount of [0, -5000, 499999, 500001, NaN, Infinity, 500000.5])
     assert.throws(() => f.bid.placeBid(id, u, amount));
   for (const qty of [0, 1.5, NaN])
     assert.throws(() => f.bid.placeBid(id, u, 500000, undefined, qty));
@@ -250,6 +289,72 @@ test("reserve floor, 5000 increments, quantity, updates downward, exact server c
   assert.equal(f.db.prepare("SELECT COUNT(*) n FROM awards").get().n, 1);
   f.bid.tick();
   assert.equal(f.db.prepare("SELECT COUNT(*) n FROM awards").get().n, 1);
+});
+
+test("reserve thresholds, ordered admin review, and rejected stock in the next period", async (t) => {
+  const f = fixture(t);
+  const many = f.asset("Chairs", "No", 4);
+  const limited = f.asset("Fridge", "Yes", 2);
+  const bidders = Array.from({ length: 7 }, (_, i) => f.user(`Bidder ${i}`));
+  f.open();
+  const manyId = f.item(many).id;
+  const limitedId = f.item(limited).id;
+  [500000, 350000, 345000, 340000].forEach((amount, i) =>
+    f.bid.placeBid(manyId, bidders[i], amount),
+  );
+  f.bid.placeBid(manyId, bidders[6], 335000);
+  f.bid.placeBid(limitedId, bidders[4], 350000);
+  f.bid.placeBid(limitedId, bidders[5], 500000);
+  f.close();
+  const awards = (id) => f.db
+    .prepare("SELECT id,status FROM awards WHERE auction_item_id=? ORDER BY unit_price DESC")
+    .all(id);
+  assert.deepEqual(awards(manyId).map((w) => w.status), [
+    "PENDING_RELEASE", "PENDING_RELEASE", "PENDING_APPROVAL", "PENDING_APPROVAL",
+  ]);
+  assert.deepEqual(awards(limitedId).map((w) => w.status), [
+    "PENDING_RELEASE", "PENDING_APPROVAL",
+  ]);
+  const auctionId = f.auction(1).id;
+  const [, , first, second] = awards(manyId);
+  assert.equal(f.bid.availableQuantity(many), 0);
+  assert.throws(() => f.bid.reviewBid(auctionId, second.id, true, f.admin), /tertinggi/);
+  f.bid.reviewBid(auctionId, first.id, false, f.admin);
+  f.bid.reviewBid(auctionId, second.id, true, f.admin);
+  assert.equal(f.bid.availableQuantity(many), 1);
+  assert.equal(awards(manyId).length, 4);
+  assert.equal(awards(manyId)[3].status, "PENDING_RELEASE");
+  f.as(bidders[2]);
+  const mine = await (await f.load("src/app/api/bidding/my-bids/route.ts").GET()).json();
+  assert.equal(mine[0].my_status, "REJECTED");
+  f.time("2026-11-20T10:00:00+07:00");
+  const expired = awards(limitedId)[1];
+  f.db.prepare("UPDATE awards SET status='REVIEW_EXPIRED' WHERE id=?").run(expired.id);
+  f.bid.tick();
+  assert.equal(awards(limitedId)[1].status, "PENDING_APPROVAL");
+  f.bid.reviewBid(auctionId, expired.id, true, f.admin);
+  f.release();
+  assert.equal(awards(limitedId)[1].status, "WAITING_PAYMENT");
+  f.db.prepare("UPDATE awards SET status='PAID' WHERE status='WAITING_PAYMENT'").run();
+  f.time("2026-11-23T09:00:00+07:00");
+  f.bid.tick();
+  assert.equal(f.item(many, 2).quantity, 1);
+});
+
+test("21–24 December automatically approves the highest bids even below 70 percent", (t) => {
+  const f = fixture(t);
+  const assets = [f.asset("Limited", "Yes"), f.asset("Unlimited", "No")];
+  const user = f.user("December bidder");
+  f.bid.createSchedule(f.admin);
+  f.time("2026-12-21T09:00:00+07:00");
+  f.bid.tick();
+  for (const asset of assets)
+    f.bid.placeBid(f.item(asset, 6).id, user, 5000);
+  f.time("2026-12-24T17:00:00+07:00");
+  f.bid.tick();
+  assert.deepEqual(f.db.prepare("SELECT status FROM awards").all().map((w) => w.status), [
+    "PENDING_RELEASE", "PENDING_RELEASE",
+  ]);
 });
 
 test("six beds, eight bidders: six highest win one each; no-bid stock stays available", (t) => {
@@ -503,7 +608,7 @@ test("publication gate, bank instructions snapshot, private receipts, review pro
   );
 });
 
-test("sealed bidder APIs expose only own bid and bidder count, including before result release", async (t) => {
+test("item detail shows named bid history before result release", async (t) => {
   const f = fixture(t);
   const asset = f.asset("AC");
   const a = f.user("A");
@@ -522,7 +627,10 @@ test("sealed bidder APIs expose only own bid and bidder count, including before 
     const data = await res.json();
     const text = JSON.stringify(data);
     assert.ok(!text.includes(b));
-    assert.ok(!text.includes("900000"));
+    assert.deepEqual(
+      data.bid_history.map(({ bidder_name, bid_amount }) => [bidder_name, bid_amount]),
+      [["B", 900000], ["A", 500000]],
+    );
     assert.ok(!text.includes("current_highest_bid"));
     assert.equal(data.item.total_bids, 2);
     assert.equal(data.my_bid.bid_amount, 500000);
@@ -618,13 +726,17 @@ test("price/Limit/quantity edits lock during bidding, prices are audited between
   );
 });
 
-test("incomplete listings are excluded, and no empty period opens after all stock is sold", (t) => {
+test("missing photos and condition do not block listing, but missing price does", (t) => {
   const f = fixture(t);
-  const asset = f.asset("Incomplete");
-  f.db.prepare("DELETE FROM asset_images WHERE asset_id=?").run(asset);
+  const bare = f.asset("Bare");
+  f.db.prepare("DELETE FROM asset_images WHERE asset_id=?").run(bare);
+  f.db.prepare("UPDATE assets SET description=NULL WHERE id=?").run(bare);
+  const noPrice = f.asset("No price");
+  f.db.prepare("UPDATE assets SET used_price=NULL WHERE id=?").run(noPrice);
   f.open();
-  assert.equal(f.auction(1).status, "SKIPPED");
-  assert.equal(f.item(asset), undefined);
+  assert.equal(f.auction(1).status, "LIVE");
+  assert.ok(f.item(bare));
+  assert.equal(f.item(noPrice), undefined);
 });
 
 test("Google Form import is atomic, preserves source tie times, and allocates all units", async (t) => {
@@ -661,7 +773,7 @@ test("Google Form import is atomic, preserves source tie times, and allocates al
     {
       WhatsApp: phone(b),
       "Item ID": f.item(asset).id,
-      Amount: 500000,
+      Amount: 345000,
       Qty: 5,
       "Updated At": "2026-11-16T11:00:00+07:00",
     },
@@ -678,10 +790,10 @@ test("Google Form import is atomic, preserves source tie times, and allocates al
   assert.equal(good.status, 201, JSON.stringify(await good.json()));
   assert.deepEqual(
     f.db
-      .prepare("SELECT quantity FROM awards ORDER BY unit_price DESC")
+      .prepare("SELECT quantity,status FROM awards ORDER BY unit_price DESC")
       .all()
-      .map((w) => w.quantity),
-    [10, 2],
+      .map((w) => [w.quantity, w.status]),
+    [[10, "PENDING_RELEASE"], [2, "PENDING_APPROVAL"]],
   );
 });
 
@@ -854,19 +966,10 @@ test("upcoming catalogue shows ready inventory without opening bidding or exposi
 test("manual opening accepts newly completed stock within the window, and ended snapshots cannot be rewritten", async (t) => {
   const f = fixture(t);
   const asset = f.asset("Bed", "Yes", 6);
-  f.db.prepare("DELETE FROM asset_images WHERE asset_id=?").run(asset);
+  f.db.prepare("UPDATE assets SET limit_label=NULL WHERE id=?").run(asset);
   f.open();
   assert.equal(f.auction(1).status, "SKIPPED");
-  f.db
-    .prepare(
-      "INSERT INTO asset_images(id,asset_id,image_url,created_at) VALUES (?,?,?,?)",
-    )
-    .run(
-      randomUUID(),
-      asset,
-      "/api/files/example.jpg",
-      "2026-11-16T03:00:00.000Z",
-    );
+  f.db.prepare("UPDATE assets SET limit_label='Yes' WHERE id=?").run(asset);
   const action = f.load("src/app/api/admin/auctions/[id]/action/route.ts");
   const opened = await action.POST(f.request({ action: "open" }), {
     params: Promise.resolve({ id: f.auction(1).id }),
@@ -915,4 +1018,131 @@ test("Limit No requested quantity may exceed available stock and receives only r
     f.db.prepare("SELECT quantity FROM current_bids").get().quantity,
     20,
   );
+});
+
+test("manual item mode opens only selected eligible assets", (t) => {
+  const f = fixture(t);
+  const selected = f.asset("Selected");
+  const held = f.asset("Held");
+  f.bid.createSchedule(f.admin);
+  const auction = f.auction(3);
+  f.bid.setAuctionItemMode(auction.id, "MANUAL", f.admin);
+  f.bid.clearSelections(auction.id);
+  f.bid.addAuctionItem(auction.id, selected, f.admin);
+  f.time("2026-11-30T09:00:00+07:00");
+  f.bid.tick();
+  assert.equal(f.auction(3).status, "LIVE");
+  assert.ok(f.item(selected, 3));
+  assert.equal(f.item(held, 3), undefined);
+  assert.equal(
+    f.db.prepare("SELECT COUNT(*) n FROM auction_items WHERE auction_id=?").get(
+      auction.id,
+    ).n,
+    1,
+  );
+});
+
+test("upcoming catalogue follows manual selection and returns to all eligible in auto mode", async (t) => {
+  const f = fixture(t);
+  const selected = f.asset("Selected");
+  f.asset("Held");
+  f.bid.createSchedule(f.admin);
+  const auction = f.auction(1);
+  f.bid.setAuctionItemMode(auction.id, "MANUAL", f.admin);
+  f.bid.clearSelections(auction.id);
+  f.bid.addAuctionItem(auction.id, selected, f.admin);
+  const a = f.user("A");
+  f.as(a);
+  const route = f.load("src/app/api/bidding/auction-items/route.ts");
+  const manual = await (
+    await route.GET(new Request("http://localhost?status=upcoming"))
+  ).json();
+  assert.deepEqual(
+    manual.items.map((item) => item.unit),
+    ["Selected"],
+  );
+  f.bid.setAuctionItemMode(auction.id, "AUTO", f.admin);
+  const auto = await (
+    await route.GET(new Request("http://localhost?status=upcoming"))
+  ).json();
+  assert.deepEqual(
+    auto.items.map((item) => item.unit).sort(),
+    ["Held", "Selected"],
+  );
+});
+
+test("live period accepts newly completed items and refuses to remove items with bids", async (t) => {
+  const f = fixture(t);
+  f.asset("First");
+  f.open();
+  const late = f.asset("Late");
+  const auction = f.auction(1);
+  const route = f.load("src/app/api/admin/auctions/[id]/items/route.ts");
+  const params = { params: Promise.resolve({ id: auction.id }) };
+  const added = await route.POST(f.request({ asset_id: late }), params);
+  assert.equal(added.status, 201);
+  assert.ok(f.item(late));
+  const removed = await route.DELETE(
+    f.request({ asset_id: late }, "DELETE"),
+    params,
+  );
+  assert.equal(removed.status, 200);
+  assert.equal(f.item(late), undefined);
+  assert.equal(
+    (await route.POST(f.request({ asset_id: late }), params)).status,
+    201,
+  );
+  const bidder = f.user("A");
+  f.bid.placeBid(f.item(late).id, bidder, 500000);
+  const blocked = await route.DELETE(
+    f.request({ asset_id: late }, "DELETE"),
+    params,
+  );
+  assert.equal(blocked.status, 400);
+  assert.match((await blocked.json()).error, /tawaran/);
+  assert.ok(f.item(late));
+});
+
+test("manual selection accepts assets without photo and condition but rejects status blockers", (t) => {
+  const f = fixture(t);
+  const draft = f.asset("Draft");
+  f.db.prepare("UPDATE assets SET status='DRAFT' WHERE id=?").run(draft);
+  const bare = f.asset("Bare");
+  f.db.prepare("DELETE FROM asset_images WHERE asset_id=?").run(bare);
+  f.db.prepare("UPDATE assets SET description=NULL WHERE id=?").run(bare);
+  f.bid.createSchedule(f.admin);
+  const auction = f.auction(1);
+  f.bid.setAuctionItemMode(auction.id, "MANUAL", f.admin);
+  f.bid.clearSelections(auction.id);
+  assert.throws(
+    () => f.bid.addAuctionItem(auction.id, draft, f.admin),
+    /belum siap/,
+  );
+  assert.doesNotThrow(() => f.bid.addAuctionItem(auction.id, bare, f.admin));
+  assert.ok(
+    f.db
+      .prepare(
+        "SELECT 1 FROM auction_selections WHERE auction_id=? AND asset_id=?",
+      )
+      .get(auction.id, bare),
+  );
+});
+
+test("live period can add all eligible assets at once, including those without photo and condition", async (t) => {
+  const f = fixture(t);
+  f.asset("First");
+  f.open();
+  const bare = f.asset("Bare");
+  f.db.prepare("DELETE FROM asset_images WHERE asset_id=?").run(bare);
+  f.db.prepare("UPDATE assets SET description=NULL WHERE id=?").run(bare);
+  const second = f.asset("Second");
+  const auction = f.auction(1);
+  const route = f.load("src/app/api/admin/auctions/[id]/items/route.ts");
+  const response = await route.POST(f.request({ select_all: true }), {
+    params: Promise.resolve({ id: auction.id }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).added, 2);
+  assert.ok(f.item(bare));
+  assert.ok(f.item(second));
 });

@@ -57,6 +57,7 @@ function createDb() {
       start_at TEXT NOT NULL,
       end_at TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'DRAFT',
+      item_mode TEXT NOT NULL DEFAULT 'AUTO',
       extension_enabled INTEGER NOT NULL DEFAULT 1,
       extension_window_minutes INTEGER NOT NULL DEFAULT 2,
       extension_duration_minutes INTEGER NOT NULL DEFAULT 2,
@@ -124,6 +125,7 @@ function createDb() {
     ["users", "verified_at", "TEXT"],
     ["assets", "category", "TEXT"],
     ["auctions", "rules_version", "INTEGER NOT NULL DEFAULT 1"],
+    ["auctions", "item_mode", "TEXT NOT NULL DEFAULT 'AUTO'"],
     ["auctions", "period_no", "INTEGER"],
     ["auctions", "announcement_at", "TEXT"],
     ["auctions", "payment_due_at", "TEXT"],
@@ -140,6 +142,13 @@ function createDb() {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone) WHERE phone IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_period_no ON auctions(period_no) WHERE period_no IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_bid_latest ON bids(auction_item_id, bidder_id, created_at);
+    CREATE TABLE IF NOT EXISTS auction_selections (
+      auction_id TEXT NOT NULL REFERENCES auctions(id) ON DELETE CASCADE,
+      asset_id TEXT NOT NULL REFERENCES assets(id),
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (auction_id, asset_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_auction_selections_asset ON auction_selections(asset_id);
     CREATE VIEW IF NOT EXISTS current_bids AS
       SELECT b.rowid event_order,b.* FROM bids b WHERE b.action = 'PLACE' AND b.rowid = (
         SELECT b2.rowid FROM bids b2 WHERE b2.auction_item_id = b.auction_item_id AND b2.bidder_id = b.bidder_id

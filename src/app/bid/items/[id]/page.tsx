@@ -7,8 +7,6 @@ import Countdown from "@/components/Countdown";
 type Bid = {
   bid_amount: number;
   quantity: number;
-  action: string;
-  created_at: string;
 };
 type Data = {
   item: {
@@ -20,6 +18,7 @@ type Data = {
   };
   auction: {
     name: string;
+    automatic_approval: boolean;
     status: string;
     start_at: string;
     end_at: string;
@@ -38,8 +37,15 @@ type Data = {
     images: { id: string; image_url: string }[];
   };
   my_bid: Bid | null;
-  my_bids: Bid[];
+  bid_history: (Bid & {
+    id: string;
+    bidder_name: string;
+    action: string;
+    created_at: string;
+  })[];
+  provisional_winners: (Bid & { id: string; bidder_name: string })[] | null;
   limited_bid: { id: string; unit: string } | null;
+  my_review_status: string | null;
   my_result: { quantity: number; unit_price: number; status: string } | null;
   server_time: string;
 };
@@ -147,6 +153,15 @@ export default function ItemPage({
           . Batalkan dahulu untuk pindah ke barang Limit Yes lain.
         </div>
       )}
+      {d.my_review_status && (
+        <div className="info" role="status">
+          {d.my_review_status === "PENDING_APPROVAL"
+            ? "Tawaran Anda perlu persetujuan admin."
+            : d.my_review_status === "REJECTED"
+              ? "Tawaran Anda ditolak oleh admin. Unit dikembalikan ke stok untuk periode berikutnya."
+              : "Tawaran Anda belum disetujui hingga batas review. Unit dikembalikan ke stok."}
+        </div>
+      )}
       {d.auction.released_at ? (
         <div className="info">
           {d.my_result
@@ -194,10 +209,9 @@ export default function ItemPage({
           </dl>
         </section>
         <section className="bidpanel">
-          <h2>Tawaran tertutup</h2>
+          <h2>Tawaran</h2>
           <p>
-            {d.item.total_bids} penawar aktif. Tawaran orang lain tidak
-            ditampilkan.
+            {d.item.total_bids} penawar aktif.
           </p>
           <p>
             Tawaran aktif saya:{" "}
@@ -237,11 +251,18 @@ export default function ItemPage({
                 </>
               )}
               <p>
-                Kelipatan Rp5.000, minimal harga dasar. Anda boleh menaikkan,
+                Minimal Rp5.000, kelipatan Rp5.000. Anda boleh menaikkan,
                 menurunkan, atau membatalkan sebelum ditutup.{" "}
                 {d.asset.limit_label === "Yes"
                   ? "Limit Yes: maksimal 1 unit per orang per periode."
                   : "Jika unit tersisa lebih sedikit, Anda mendapat sisa unit."}
+              </p>
+              <p>
+                {d.auction.automatic_approval
+                  ? "Tawaran tertinggi menang sesuai stok, berapa pun nilainya."
+                  : d.asset.limit_label === "Yes"
+                    ? "Alokasi di bawah harga dasar perlu persetujuan admin."
+                    : "Alokasi di bawah 70% dari harga dasar perlu persetujuan admin."}
               </p>
               <div className="btn-row">
                 <button className="btn primary" disabled={busy}>
@@ -266,11 +287,32 @@ export default function ItemPage({
           )}
         </section>
       </div>
+      {d.provisional_winners && (
+        <section className="panel mt" aria-labelledby="provisional-winners">
+          <h2 id="provisional-winners">Pemenang sementara</h2>
+          {d.provisional_winners.length === 0 ? (
+            <p>Belum ada tawaran aktif.</p>
+          ) : (
+            <>
+              <p>Perkiraan berdasarkan tawaran aktif untuk barang ini.</p>
+              <ol>
+                {d.provisional_winners.map((winner) => (
+                  <li key={winner.id}>
+                    <strong>{winner.bidder_name}</strong> · {winner.quantity} unit
+                    · {fmtRp(winner.bid_amount)} per unit
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
+        </section>
+      )}
       <section className="panel mt">
-        <h2>Riwayat tawaran saya</h2>
+        <h2>Riwayat tawaran</h2>
         <table>
           <thead>
             <tr>
+              <th>Nama penawar</th>
               <th>Harga / unit</th>
               <th>Qty</th>
               <th>Aksi</th>
@@ -278,8 +320,14 @@ export default function ItemPage({
             </tr>
           </thead>
           <tbody>
-            {d.my_bids.map((b, i) => (
-              <tr key={i}>
+            {d.bid_history.length === 0 && (
+              <tr>
+                <td colSpan={5}>Belum ada riwayat tawaran.</td>
+              </tr>
+            )}
+            {d.bid_history.map((b) => (
+              <tr key={b.id}>
+                <td>{b.bidder_name}</td>
                 <td>{fmtRp(b.bid_amount)}</td>
                 <td>{b.quantity}</td>
                 <td>{b.action}</td>

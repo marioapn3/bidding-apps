@@ -26,7 +26,7 @@ export async function GET(req: Request) {
         .prepare(
           `SELECT au.name AS "Period",au.period_no AS "Period No",ast.unit AS "Asset",ai.id AS "Item ID",ast.limit_label AS "Limit",u.full_name AS "Winner",u.phone AS "WhatsApp",w.quantity AS "Awarded Qty",w.unit_price AS "Price per Unit",w.quantity*w.unit_price AS "Total",ai.starting_bid AS "Reserve Price per Unit",w.status AS "Status",au.released_at AS "Released (WIB)",au.payment_due_at AS "Payment Due (WIB)",w.submitted_at AS "Proof Submitted (WIB)",w.verified_at AS "Paid (WIB)",au.pickup_start_at AS "Pickup Start (WIB)",au.pickup_end_at AS "Pickup End (WIB)",w.collected_at AS "Collected (WIB)",CASE WHEN w.status='PAID' AND au.pickup_end_at<? THEN 'Yes' ELSE 'No' END AS "Pickup Overdue",w.note AS "Admin Note"
    FROM awards w JOIN auction_items ai ON ai.id=w.auction_item_id JOIN assets ast ON ast.id=ai.asset_id JOIN auctions au ON au.id=ai.auction_id JOIN users u ON u.id=w.bidder_id
-   WHERE (?='' OR au.id=?) ORDER BY au.period_no,ast.unit,w.unit_price DESC`,
+   WHERE (?='' OR au.id=?) AND w.status NOT IN ('PENDING_APPROVAL','REJECTED','REVIEW_EXPIRED') ORDER BY au.period_no,ast.unit,w.unit_price DESC`,
         )
         .all(new Date().toISOString(), auctionId, auctionId) as Record<
         string,
@@ -55,7 +55,7 @@ export async function GET(req: Request) {
    (SELECT COUNT(*) FROM auction_items ai WHERE ai.auction_id=au.id) AS "Listings",
    (SELECT COALESCE(SUM(ai.quantity),0) FROM auction_items ai WHERE ai.auction_id=au.id) AS "Units Offered",
    (SELECT COUNT(*) FROM current_bids b JOIN auction_items ai ON ai.id=b.auction_item_id WHERE ai.auction_id=au.id) AS "Active Bids",
-   (SELECT COALESCE(SUM(w.quantity),0) FROM awards w JOIN auction_items ai ON ai.id=w.auction_item_id WHERE ai.auction_id=au.id AND w.status NOT IN ('DEFAULTED','VOID')) AS "Awarded Units",
+   (SELECT COALESCE(SUM(w.quantity),0) FROM awards w JOIN auction_items ai ON ai.id=w.auction_item_id WHERE ai.auction_id=au.id AND w.status NOT IN ('DEFAULTED','VOID','PENDING_APPROVAL','REJECTED','REVIEW_EXPIRED')) AS "Awarded Units",
    (SELECT COALESCE(SUM(w.quantity*w.unit_price),0) FROM awards w JOIN auction_items ai ON ai.id=w.auction_item_id WHERE ai.auction_id=au.id AND w.status IN ('PAID','COLLECTED')) AS "Paid Total"
    FROM auctions au WHERE (?='' OR au.id=?) ORDER BY au.period_no,au.start_at`,
         )

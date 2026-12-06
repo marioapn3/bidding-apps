@@ -33,8 +33,9 @@ export async function GET(req: Request) {
         au.name auction_name,au.start_at,au.end_at,au.status effective_status,NULL my_amount,NULL my_quantity,
         (SELECT image_url FROM asset_images WHERE asset_id=ast.id LIMIT 1) image_url
         FROM assets ast CROSS JOIN auctions au WHERE au.id=? AND ast.status IN ('READY','AUCTION_ENDED')
-        AND ast.used_price IS NOT NULL AND ast.limit_label IS NOT NULL AND TRIM(COALESCE(ast.description,''))!=''
-        AND EXISTS(SELECT 1 FROM asset_images WHERE asset_id=ast.id) AND ${STOCK_SQL}>0 ORDER BY ast.unit`,
+        AND ast.used_price IS NOT NULL AND ast.limit_label IS NOT NULL AND ${STOCK_SQL}>0
+        AND (au.item_mode='AUTO' OR EXISTS(SELECT 1 FROM auction_selections s WHERE s.auction_id=au.id AND s.asset_id=ast.id))
+        ORDER BY ast.unit`,
             )
             .all(next.id) as Record<string, unknown>[])
         : [];

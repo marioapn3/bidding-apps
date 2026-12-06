@@ -273,7 +273,7 @@ export default function AssetForm({ assetId }: { assetId?: string }) {
             </div>
             <div className="full">
               <label htmlFor="asset-description">
-                Kondisi / catatan minus (wajib sebelum bidding)
+                Kondisi / catatan minus (opsional, disarankan)
               </label>
               <textarea
                 id="asset-description"

@@ -36,10 +36,10 @@ export default function NewAuctionPage() {
           Sabtu 26 Desember 10.00.
         </p>
         <p>
-          Barang tersedia yang sudah memiliki harga dasar, Limit, catatan
-          kondisi, dan minimal satu foto otomatis masuk saat periode dibuka.
-          Barang tidak laku atau gagal bayar kembali tersedia pada periode
-          berikutnya. Periode kosong dilewati.
+          Barang tersedia yang sudah memiliki harga dasar dan Limit otomatis
+          masuk saat periode dibuka. Foto dan catatan kondisi opsional, tapi
+          disarankan. Barang tidak laku atau gagal bayar kembali tersedia pada
+          periode berikutnya. Periode kosong dilewati.
         </p>
         <p>
           Periode 28–31 Desember tidak dibuat. Clearance 30–31 Desember

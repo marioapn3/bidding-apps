@@ -13,7 +13,7 @@ export async function GET() {
       ast.unit,au.name auction_name,au.payment_due_at,au.pickup_start_at,au.pickup_end_at,
       CASE WHEN w.status='PAID' AND au.pickup_end_at<? THEN 1 ELSE 0 END pickup_overdue
       FROM awards w JOIN auction_items ai ON ai.id=w.auction_item_id JOIN assets ast ON ast.id=ai.asset_id JOIN auctions au ON au.id=ai.auction_id
-      WHERE w.bidder_id=? AND au.released_at IS NOT NULL ORDER BY au.period_no DESC,ast.unit`,
+      WHERE w.bidder_id=? AND au.released_at IS NOT NULL AND w.status NOT IN ('REJECTED','REVIEW_EXPIRED') ORDER BY au.period_no DESC,ast.unit`,
         )
         .all(new Date().toISOString(), u.id),
     );

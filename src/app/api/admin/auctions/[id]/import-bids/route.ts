@@ -2,7 +2,7 @@ import * as XLSX from "xlsx";
 import { db, uid, now } from "@/lib/db";
 import { requireAdmin, jsonError, ApiError } from "@/lib/auth";
 import { normalizePhone } from "@/lib/users";
-import { tick, closeAuction, type AuctionRow } from "@/lib/bid";
+import { tick, closeAuction, validBidAmount, type AuctionRow } from "@/lib/bid";
 import { audit } from "@/lib/util";
 export async function POST(
   req: Request,
@@ -46,8 +46,16 @@ export async function POST(
           400,
           "Impor Google Form hanya untuk periode 1 yang sudah ditutup, belum dirilis, dan belum lewat batas bayar.",
         );
+      if (db.prepare(
+        `SELECT 1 FROM awards w
+         WHERE w.auction_item_id IN (SELECT id FROM auction_items WHERE auction_id=?)
+           AND (w.status IN ('REJECTED','REVIEW_EXPIRED') OR EXISTS (
+             SELECT 1 FROM audit_logs log WHERE log.entity='award' AND log.entity_id=w.id AND log.action='APPROVE_BID'
+           ))`,
+      ).get(id))
+        throw new ApiError(409, "Impor berikutnya tidak tersedia setelah review tawaran.");
       db.prepare(
-        "DELETE FROM awards WHERE auction_item_id IN (SELECT id FROM auction_items WHERE auction_id=?) AND status='PENDING_RELEASE'",
+        "DELETE FROM awards WHERE auction_item_id IN (SELECT id FROM auction_items WHERE auction_id=?) AND status IN ('PENDING_APPROVAL','PENDING_RELEASE')",
       ).run(id);
       const parsed = rows.map((r) => ({
         r: Object.fromEntries(Object.entries(r).map(([k, v]) => [k.trim(), v])),
@@ -76,7 +84,6 @@ export async function POST(
           .all(id, String(r["Item ID"] || r.Unit || "").trim()) as {
           id: string;
           quantity: number;
-          starting_bid: number;
           limit_label: string;
         }[];
         if (items.length !== 1)
@@ -96,9 +103,7 @@ export async function POST(
         )
           fail("Updated At harus ISO dengan zona waktu dalam jadwal bidding.");
         if (
-          !Number.isSafeInteger(amount) ||
-          amount < item.starting_bid ||
-          amount % 5000 ||
+          !validBidAmount(amount) ||
           !Number.isSafeInteger(quantity) ||
           quantity < 1 ||
           !Number.isSafeInteger(amount * quantity)

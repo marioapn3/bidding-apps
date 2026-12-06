@@ -78,7 +78,7 @@ export async function PATCH(
         );
       const reserved = db
         .prepare(
-          "SELECT COALESCE(SUM(w.quantity),0) n FROM awards w JOIN auction_items ai ON ai.id=w.auction_item_id WHERE ai.asset_id=? AND w.status IN ('PENDING_RELEASE','WAITING_PAYMENT','PAYMENT_REVIEW','PAID','COLLECTED')",
+          "SELECT COALESCE(SUM(w.quantity),0) n FROM awards w JOIN auction_items ai ON ai.id=w.auction_item_id WHERE ai.asset_id=? AND w.status IN ('PENDING_APPROVAL','PENDING_RELEASE','WAITING_PAYMENT','PAYMENT_REVIEW','PAID','COLLECTED')",
         )
         .get(id) as { n: number };
       if (quantity < reserved.n)
@@ -162,7 +162,7 @@ export async function DELETE(
     if (
       db
         .prepare(
-          "SELECT 1 FROM awards w JOIN auction_items ai ON ai.id=w.auction_item_id WHERE ai.asset_id=? AND w.status IN ('PENDING_RELEASE','WAITING_PAYMENT','PAYMENT_REVIEW','PAID')",
+          "SELECT 1 FROM awards w JOIN auction_items ai ON ai.id=w.auction_item_id WHERE ai.asset_id=? AND w.status IN ('PENDING_APPROVAL','PENDING_RELEASE','WAITING_PAYMENT','PAYMENT_REVIEW','PAID')",
         )
         .get(id)
     )

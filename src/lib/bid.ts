@@ -10,6 +10,7 @@ export type AuctionRow = {
   start_at: string;
   end_at: string;
   status: string;
+  item_mode: string;
   rules_version: number;
   period_no: number | null;
   announcement_at: string;
@@ -28,14 +29,31 @@ export type ItemRow = {
   total_bids: number;
   status: string;
 };
-type Asset = {
+export type Asset = {
   id: string;
   unit: string;
+  manufacturer: string;
+  serial_number: string | null;
+  product_id: string | null;
+  model: string | null;
+  holder: string;
   quantity: number;
   used_price: number | null;
-  limit_label: string | null;
+  price_basis: string | null;
+  source_notes: string | null;
   description: string | null;
   status: string;
+  created_at: string;
+  updated_at: string;
+  limit_label: string | null;
+  placement: string | null;
+  category: string | null;
+};
+export type AssetEligibility = {
+  available: number;
+  eligible: boolean;
+  reasons: string[];
+  warnings: string[];
 };
 type Bid = {
   id: string;
@@ -45,7 +63,7 @@ type Bid = {
   created_at: string;
 };
 export const RESERVED =
-  "'PENDING_RELEASE','WAITING_PAYMENT','PAYMENT_REVIEW','PAID','COLLECTED'";
+  "'PENDING_APPROVAL','PENDING_RELEASE','WAITING_PAYMENT','PAYMENT_REVIEW','PAID','COLLECTED'";
 export const STOCK_SQL = `CASE WHEN ast.status IN ('SOLD','COLLECTED') AND NOT EXISTS (SELECT 1 FROM awards ow JOIN auction_items oi ON oi.id=ow.auction_item_id WHERE oi.asset_id=ast.id) THEN 0 ELSE MAX(0, ast.quantity
   - COALESCE((SELECT SUM(w.quantity) FROM awards w JOIN auction_items wi ON wi.id=w.auction_item_id WHERE wi.asset_id=ast.id AND w.status IN (${RESERVED})),0)
   - COALESCE((SELECT SUM(li.quantity) FROM auction_items li JOIN auctions la ON la.id=li.auction_id WHERE li.asset_id=ast.id AND la.rules_version=1 AND li.winner_id IS NOT NULL AND li.status='FINALIZED'),0)) END`;
@@ -55,6 +73,42 @@ export function availableQuantity(assetId: string): number {
     .prepare(`SELECT ${STOCK_SQL} remaining FROM assets ast WHERE ast.id=?`)
     .get(assetId) as { remaining: number };
   return row?.remaining ?? 0;
+}
+
+export function assetEligibility(asset: Asset): AssetEligibility {
+  const available = availableQuantity(asset.id);
+  const reasons: string[] = [];
+  if (!["READY", "AUCTION_ENDED"].includes(asset.status))
+    reasons.push(`Status ${asset.status}`);
+  if (!available) reasons.push("Stok habis");
+  if (!asset.limit_label) reasons.push("Limit belum diisi");
+  if (
+    asset.used_price == null ||
+    !Number.isSafeInteger(asset.used_price) ||
+    asset.used_price < 0
+  )
+    reasons.push("Harga dasar belum valid");
+  const warnings: string[] = [];
+  if (!asset.description?.trim()) warnings.push("Kondisi belum diisi");
+  if (!db.prepare("SELECT 1 FROM asset_images WHERE asset_id=?").get(asset.id))
+    warnings.push("Belum ada foto");
+  return {
+    available,
+    eligible: reasons.length === 0,
+    reasons,
+    warnings,
+  };
+}
+
+export function otherLiveAuction(assetId: string, exceptAuctionId: string) {
+  return db
+    .prepare(
+      `SELECT au.id,au.name,au.period_no FROM auction_items ai JOIN auctions au ON au.id=ai.auction_id
+      WHERE ai.asset_id=? AND ai.auction_id!=? AND au.status IN ('LIVE','PAUSED') AND ai.status='ACTIVE' LIMIT 1`,
+    )
+    .get(assetId, exceptAuctionId) as
+    | { id: string; name: string; period_no: number | null }
+    | undefined;
 }
 
 export function refreshAsset(assetId: string) {
@@ -70,7 +124,7 @@ export function refreshAsset(assetId: string) {
     .get(assetId);
   const waiting = db
     .prepare(
-      "SELECT 1 FROM awards w JOIN auction_items ai ON ai.id=w.auction_item_id WHERE ai.asset_id=? AND w.status IN ('PENDING_RELEASE','WAITING_PAYMENT','PAYMENT_REVIEW')",
+      "SELECT 1 FROM awards w JOIN auction_items ai ON ai.id=w.auction_item_id WHERE ai.asset_id=? AND w.status IN ('PENDING_APPROVAL','PENDING_RELEASE','WAITING_PAYMENT','PAYMENT_REVIEW')",
     )
     .get(assetId);
   const pendingPickup = db
@@ -164,30 +218,320 @@ export function createSchedule(actorId: string) {
 // Stock and reserve prices are snapshotted at opening, after the preceding payment deadline.
 export function syncAuctionItems(auctionId: string) {
   const auction = db
-    .prepare("SELECT status FROM auctions WHERE id=?")
-    .get(auctionId) as { status: string } | undefined;
+    .prepare("SELECT status,item_mode FROM auctions WHERE id=?")
+    .get(auctionId) as
+    | { status: string; item_mode: string }
+    | undefined;
   if (!auction || !["SCHEDULED", "SKIPPED"].includes(auction.status)) return;
+  const manual = auction.item_mode === "MANUAL";
+  const selected = new Set(
+    manual
+      ? (
+          db
+            .prepare("SELECT asset_id FROM auction_selections WHERE auction_id=?")
+            .all(auctionId) as { asset_id: string }[]
+        ).map((r) => r.asset_id)
+      : [],
+  );
   const assets = db
     .prepare(`SELECT * FROM assets WHERE status IN ('READY','AUCTION_ENDED')`)
     .all() as Asset[];
+  const kept = new Set<string>();
   for (const a of assets) {
-    const quantity = availableQuantity(a.id);
-    if (
-      !quantity ||
-      !a.limit_label ||
-      !a.description?.trim() ||
-      a.used_price == null ||
-      !Number.isSafeInteger(a.used_price) ||
-      a.used_price < 0
-    )
-      continue;
-    if (!db.prepare("SELECT 1 FROM asset_images WHERE asset_id=?").get(a.id))
-      continue;
+    if (manual && !selected.has(a.id)) continue;
+    const { available, eligible } = assetEligibility(a);
+    if (!eligible) continue;
     db.prepare(
       `INSERT INTO auction_items (id,auction_id,asset_id,quantity,starting_bid,minimum_increment,status) VALUES (?,?,?,?,?,5000,'ACTIVE')
       ON CONFLICT(auction_id,asset_id) DO UPDATE SET quantity=excluded.quantity,starting_bid=excluded.starting_bid,status='ACTIVE'`,
-    ).run(uid(), auctionId, a.id, quantity, a.used_price);
+    ).run(uid(), auctionId, a.id, available, a.used_price);
+    kept.add(a.id);
   }
+  if (!manual) return;
+  const items = db
+    .prepare("SELECT id,asset_id FROM auction_items WHERE auction_id=?")
+    .all(auctionId) as { id: string; asset_id: string }[];
+  for (const item of items) {
+    if (kept.has(item.asset_id)) continue;
+    if (db.prepare("SELECT 1 FROM bids WHERE auction_item_id=?").get(item.id))
+      continue;
+    db.prepare("DELETE FROM auction_items WHERE id=?").run(item.id);
+  }
+}
+
+export function selectAllEligible(auctionId: string) {
+  const assets = db
+    .prepare(`SELECT * FROM assets WHERE status IN ('READY','AUCTION_ENDED')`)
+    .all() as Asset[];
+  let selected = 0;
+  for (const asset of assets) {
+    if (otherLiveAuction(asset.id, auctionId)) continue;
+    if (!assetEligibility(asset).eligible) continue;
+    selected += db
+      .prepare(
+        "INSERT OR IGNORE INTO auction_selections(auction_id,asset_id,created_at) VALUES (?,?,?)",
+      )
+      .run(auctionId, asset.id, now()).changes;
+  }
+  return selected;
+}
+
+export function clearSelections(auctionId: string) {
+  const removed = db
+    .prepare("DELETE FROM auction_selections WHERE auction_id=?")
+    .run(auctionId).changes;
+  const items = db
+    .prepare("SELECT id,asset_id FROM auction_items WHERE auction_id=?")
+    .all(auctionId) as { id: string; asset_id: string }[];
+  for (const item of items) {
+    if (db.prepare("SELECT 1 FROM bids WHERE auction_item_id=?").get(item.id))
+      continue;
+    db.prepare("DELETE FROM auction_items WHERE id=?").run(item.id);
+    refreshAsset(item.asset_id);
+  }
+  return removed;
+}
+
+export function addAllEligibleItems(auctionId: string, actorId: string) {
+  const auction = db
+    .prepare("SELECT * FROM auctions WHERE id=?")
+    .get(auctionId) as AuctionRow | undefined;
+  if (!auction) throw new ApiError(404, "Periode tidak ditemukan.");
+  if (auction.rules_version !== 2)
+    throw new ApiError(400, "Periode lama tidak dapat diubah.");
+  if (!["LIVE", "PAUSED"].includes(auction.status))
+    throw new ApiError(
+      400,
+      "Tambah semua hanya tersedia saat periode berjalan.",
+    );
+  const assets = db
+    .prepare(`SELECT * FROM assets WHERE status IN ('READY','AUCTION_ENDED')`)
+    .all() as Asset[];
+  const existing = new Set(
+    (
+      db
+        .prepare("SELECT asset_id FROM auction_items WHERE auction_id=?")
+        .all(auctionId) as { asset_id: string }[]
+    ).map((r) => r.asset_id),
+  );
+  let added = 0;
+  db.transaction(() => {
+    for (const asset of assets) {
+      if (existing.has(asset.id)) continue;
+      if (otherLiveAuction(asset.id, auctionId)) continue;
+      const eligibility = assetEligibility(asset);
+      if (!eligibility.eligible) continue;
+      db.prepare(
+        `INSERT INTO auction_items (id,auction_id,asset_id,quantity,starting_bid,minimum_increment,status) VALUES (?,?,?,?,?,5000,'ACTIVE')`,
+      ).run(
+        uid(),
+        auctionId,
+        asset.id,
+        eligibility.available,
+        asset.used_price,
+      );
+      refreshAsset(asset.id);
+      added++;
+    }
+    if (added)
+      audit(actorId, "ADD_ALL_AUCTION_ITEMS", "auction", auctionId, {
+        added,
+      });
+  }).immediate();
+  if (added) void publishRealtime({ topic: "auctions" });
+  return { added };
+}
+
+export function setAuctionItemMode(
+  auctionId: string,
+  mode: "AUTO" | "MANUAL",
+  actorId: string,
+) {
+  const auction = db.prepare("SELECT * FROM auctions WHERE id=?").get(auctionId) as
+    | AuctionRow
+    | undefined;
+  if (!auction) throw new ApiError(404, "Periode tidak ditemukan.");
+  if (auction.rules_version !== 2)
+    throw new ApiError(400, "Periode lama tidak dapat diubah.");
+  if (!["SCHEDULED", "SKIPPED"].includes(auction.status))
+    throw new ApiError(
+      400,
+      "Daftar barang hanya dapat diubah sebelum periode dibuka.",
+    );
+  if (mode !== "AUTO" && mode !== "MANUAL")
+    throw new ApiError(400, "Mode barang tidak valid.");
+  db.transaction(() => {
+    db.prepare("UPDATE auctions SET item_mode=?,updated_at=? WHERE id=?").run(
+      mode,
+      now(),
+      auctionId,
+    );
+    if (mode === "MANUAL" && auction.item_mode !== "MANUAL") {
+      const existing = db
+        .prepare(
+          "SELECT COUNT(*) n FROM auction_selections WHERE auction_id=?",
+        )
+        .get(auctionId) as { n: number };
+      if (!existing.n) selectAllEligible(auctionId);
+    }
+    audit(actorId, "SET_ITEM_MODE", "auction", auctionId, { mode });
+  }).immediate();
+  void publishRealtime({ topic: "auctions" });
+  return { mode };
+}
+
+export function addAuctionItem(
+  auctionId: string,
+  assetId: string,
+  actorId: string,
+) {
+  const result = db
+    .transaction(() => {
+      const auction = db
+        .prepare("SELECT * FROM auctions WHERE id=?")
+        .get(auctionId) as AuctionRow | undefined;
+      if (!auction) throw new ApiError(404, "Periode tidak ditemukan.");
+      if (auction.rules_version !== 2)
+        throw new ApiError(400, "Periode lama tidak dapat diubah.");
+      const asset = db.prepare("SELECT * FROM assets WHERE id=?").get(assetId) as
+        | Asset
+        | undefined;
+      if (!asset) throw new ApiError(404, "Barang tidak ditemukan.");
+      if (["SCHEDULED", "SKIPPED"].includes(auction.status)) {
+        if (auction.item_mode !== "MANUAL")
+          throw new ApiError(
+            400,
+            "Ubah mode barang ke manual terlebih dahulu.",
+          );
+        if (otherLiveAuction(assetId, auctionId))
+          throw new ApiError(400, "Barang sedang mengikuti periode lain.");
+        const eligibility = assetEligibility(asset);
+        if (!eligibility.eligible)
+          throw new ApiError(
+            400,
+            `Barang belum siap: ${eligibility.reasons.join(", ")}.`,
+          );
+        const changed = db
+          .prepare(
+            "INSERT OR IGNORE INTO auction_selections(auction_id,asset_id,created_at) VALUES (?,?,?)",
+          )
+          .run(auctionId, assetId, now()).changes;
+        if (changed)
+          audit(actorId, "SELECT_AUCTION_ITEM", "auction", auctionId, {
+            asset_id: assetId,
+          });
+        return { selected: true };
+      }
+      if (["LIVE", "PAUSED"].includes(auction.status)) {
+        if (
+          db
+            .prepare(
+              "SELECT 1 FROM auction_items WHERE auction_id=? AND asset_id=?",
+            )
+            .get(auctionId, assetId)
+        )
+          throw new ApiError(400, "Barang sudah ada di periode ini.");
+        if (otherLiveAuction(assetId, auctionId))
+          throw new ApiError(400, "Barang sedang mengikuti periode lain.");
+        const eligibility = assetEligibility(asset);
+        if (!eligibility.eligible)
+          throw new ApiError(
+            400,
+            `Barang belum siap: ${eligibility.reasons.join(", ")}.`,
+          );
+        const id = uid();
+        db.prepare(
+          `INSERT INTO auction_items (id,auction_id,asset_id,quantity,starting_bid,minimum_increment,status) VALUES (?,?,?,?,?,5000,'ACTIVE')`,
+        ).run(id, auctionId, assetId, eligibility.available, asset.used_price);
+        refreshAsset(assetId);
+        audit(actorId, "ADD_AUCTION_ITEM", "auction", auctionId, {
+          asset_id: assetId,
+          quantity: eligibility.available,
+          starting_bid: asset.used_price,
+        });
+        return { item_id: id };
+      }
+      throw new ApiError(
+        400,
+        "Barang hanya dapat ditambahkan sebelum periode dibuka atau saat periode berjalan.",
+      );
+    })
+    .immediate();
+  void publishRealtime({ topic: "auctions" });
+  return result;
+}
+
+export function removeAuctionItem(
+  auctionId: string,
+  assetId: string,
+  actorId: string,
+) {
+  const result = db
+    .transaction(() => {
+      const auction = db
+        .prepare("SELECT * FROM auctions WHERE id=?")
+        .get(auctionId) as AuctionRow | undefined;
+      if (!auction) throw new ApiError(404, "Periode tidak ditemukan.");
+      if (auction.rules_version !== 2)
+        throw new ApiError(400, "Periode lama tidak dapat diubah.");
+      if (["SCHEDULED", "SKIPPED"].includes(auction.status)) {
+        if (auction.item_mode !== "MANUAL")
+          throw new ApiError(
+            400,
+            "Ubah mode barang ke manual terlebih dahulu.",
+          );
+        const item = db
+          .prepare(
+            "SELECT id FROM auction_items WHERE auction_id=? AND asset_id=?",
+          )
+          .get(auctionId, assetId) as { id: string } | undefined;
+        if (item) {
+          if (db.prepare("SELECT 1 FROM bids WHERE auction_item_id=?").get(item.id))
+            throw new ApiError(
+              400,
+              "Barang sudah memiliki tawaran dan tidak dapat dikeluarkan.",
+            );
+          db.prepare("DELETE FROM auction_items WHERE id=?").run(item.id);
+          refreshAsset(assetId);
+        }
+        const changed = db
+          .prepare(
+            "DELETE FROM auction_selections WHERE auction_id=? AND asset_id=?",
+          )
+          .run(auctionId, assetId).changes;
+        if (changed || item)
+          audit(actorId, "UNSELECT_AUCTION_ITEM", "auction", auctionId, {
+            asset_id: assetId,
+          });
+        return { removed: true };
+      }
+      if (["LIVE", "PAUSED"].includes(auction.status)) {
+        const item = db
+          .prepare(
+            "SELECT id FROM auction_items WHERE auction_id=? AND asset_id=?",
+          )
+          .get(auctionId, assetId) as { id: string } | undefined;
+        if (!item) throw new ApiError(404, "Barang tidak ada di periode ini.");
+        if (db.prepare("SELECT 1 FROM bids WHERE auction_item_id=?").get(item.id))
+          throw new ApiError(
+            400,
+            "Barang sudah memiliki tawaran dan tidak dapat dikeluarkan.",
+          );
+        db.prepare("DELETE FROM auction_items WHERE id=?").run(item.id);
+        refreshAsset(assetId);
+        audit(actorId, "REMOVE_AUCTION_ITEM", "auction", auctionId, {
+          asset_id: assetId,
+        });
+        return { removed: true };
+      }
+      throw new ApiError(
+        400,
+        "Barang tidak dapat dikeluarkan pada status periode ini.",
+      );
+    })
+    .immediate();
+  void publishRealtime({ topic: "auctions" });
+  return result;
 }
 
 export function getAuctionOfItem(itemId: string) {
@@ -200,8 +544,76 @@ export function getAuctionOfItem(itemId: string) {
     .get(item.auction_id) as AuctionRow;
   return { item, auction };
 }
-export function minNextBid(item: ItemRow) {
-  return Math.ceil(item.starting_bid / 5000) * 5000;
+export const MIN_BID = 5000;
+
+export function validBidAmount(amount: number) {
+  return (
+    Number.isSafeInteger(amount) && amount >= MIN_BID && amount % MIN_BID === 0
+  );
+}
+
+export function hasAutomaticApproval(auction: AuctionRow) {
+  // The existing calendar numbers the 21–24 December window as period 6.
+  return (
+    Date.parse(auction.start_at) >= Date.parse("2026-12-21T00:00:00+07:00") &&
+    Date.parse(auction.end_at) < Date.parse("2026-12-25T00:00:00+07:00")
+  );
+}
+
+function updateItemWinner(itemId: string) {
+  const winner = db.prepare(
+    "SELECT unit_price,bidder_id FROM awards WHERE auction_item_id=? AND status='PENDING_RELEASE' ORDER BY unit_price DESC,rowid LIMIT 1",
+  ).get(itemId) as { unit_price: number; bidder_id: string } | undefined;
+  const pending = db.prepare(
+    "SELECT 1 FROM awards WHERE auction_item_id=? AND status='PENDING_APPROVAL'",
+  ).get(itemId);
+  db.prepare(
+    "UPDATE auction_items SET status=?,final_bid=?,winner_id=? WHERE id=?",
+  ).run(
+    winner ? "ALLOCATED" : pending ? "PENDING_APPROVAL" : "NO_WINNER",
+    winner?.unit_price ?? null,
+    winner?.bidder_id ?? null,
+    itemId,
+  );
+}
+
+function returnReviewedStock(auctionId: string, assetId: string) {
+  refreshAsset(assetId);
+  db.prepare(
+    `INSERT OR IGNORE INTO auction_selections (auction_id,asset_id,created_at)
+     SELECT next.id,?,? FROM auctions next JOIN auctions previous ON previous.id=?
+     WHERE next.rules_version=2 AND next.start_at >= previous.end_at
+       AND next.status IN ('DRAFT','SCHEDULED','SKIPPED')
+     ORDER BY next.start_at,next.id LIMIT 1`,
+  ).run(assetId, now(), auctionId);
+}
+
+export function reviewBid(auctionId: string, awardId: string, approve: boolean, actorId: string) {
+  db.transaction(() => {
+    const award = db.prepare(
+      `SELECT w.rowid AS review_order,w.auction_item_id,ai.asset_id,au.payment_due_at
+       FROM awards w JOIN auction_items ai ON ai.id=w.auction_item_id
+       JOIN auctions au ON au.id=ai.auction_id
+       WHERE w.id=? AND ai.auction_id=? AND w.status='PENDING_APPROVAL'
+         AND au.status='ENDED' AND au.released_at IS NULL`,
+    ).get(awardId, auctionId) as {
+      review_order: number; auction_item_id: string; asset_id: string; payment_due_at: string;
+    } | undefined;
+    if (!award || Date.now() >= Date.parse(award.payment_due_at))
+      throw new ApiError(400, "Tawaran tidak menunggu persetujuan atau batas review telah lewat.");
+    if (db.prepare(
+      "SELECT 1 FROM awards WHERE auction_item_id=? AND status='PENDING_APPROVAL' AND rowid<?",
+    ).get(award.auction_item_id, award.review_order))
+      throw new ApiError(409, "Tinjau tawaran dengan peringkat tertinggi terlebih dahulu.");
+
+    db.prepare("UPDATE awards SET status=?,updated_at=? WHERE id=?").run(
+      approve ? "PENDING_RELEASE" : "REJECTED", now(), awardId,
+    );
+    updateItemWinner(award.auction_item_id);
+    if (!approve) returnReviewedStock(auctionId, award.asset_id);
+    audit(actorId, approve ? "APPROVE_BID" : "REJECT_BID", "award", awardId);
+  }).immediate();
+  void publishRealtime({ topic: "auctions" });
 }
 
 export function closeAuction(id: string) {
@@ -241,8 +653,13 @@ export function closeAuction(id: string) {
           remaining,
           item.limit_label === "Yes" ? 1 : bid.quantity,
         );
+        const automatic =
+          hasAutomaticApproval(auction) ||
+          bid.bid_amount >= item.starting_bid ||
+          (item.limit_label === "No" &&
+            BigInt(bid.bid_amount) * BigInt(10) >= BigInt(item.starting_bid) * BigInt(7));
         db.prepare(
-          `INSERT INTO awards (id,auction_item_id,bidder_id,bid_id,quantity,unit_price,status,created_at,updated_at) VALUES (?,?,?,?,?,?,'PENDING_RELEASE',?,?)`,
+          `INSERT INTO awards (id,auction_item_id,bidder_id,bid_id,quantity,unit_price,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)`,
         ).run(
           uid(),
           item.id,
@@ -250,27 +667,17 @@ export function closeAuction(id: string) {
           bid.id,
           quantity,
           bid.bid_amount,
+          automatic ? "PENDING_RELEASE" : "PENDING_APPROVAL",
           now(),
           now(),
         );
         remaining -= quantity;
         if (item.limit_label === "Yes") limitedWinners.add(bid.bidder_id);
       }
-      const winner = db
-        .prepare(
-          "SELECT * FROM awards WHERE auction_item_id=? ORDER BY unit_price DESC LIMIT 1",
-        )
-        .get(item.id) as { unit_price: number; bidder_id: string } | undefined;
-      db.prepare(
-        "UPDATE auction_items SET status=?,final_bid=?,winner_id=? WHERE id=?",
-      ).run(
-        winner ? "ALLOCATED" : "NO_WINNER",
-        winner?.unit_price ?? null,
-        winner?.bidder_id ?? null,
-        item.id,
-      );
+      updateItemWinner(item.id);
       refreshAsset(item.asset_id);
     }
+    expireBidReviews(id);
     audit(null, "CLOSE_AND_ALLOCATE", "auction", id);
   }).immediate();
 }
@@ -397,14 +804,10 @@ export function placeBid(
         .prepare("SELECT * FROM assets WHERE id=?")
         .get(item.asset_id) as Asset;
       if (!cancel) {
-        if (
-          !Number.isSafeInteger(amount) ||
-          amount < item.starting_bid ||
-          amount % 5000 !== 0
-        )
+        if (!validBidAmount(amount))
           throw new ApiError(
             400,
-            "Tawaran minimal harga dasar dan harus kelipatan Rp5.000.",
+            "Tawaran minimal Rp5.000 dan harus kelipatan Rp5.000.",
           );
         if (
           !Number.isSafeInteger(quantity) ||
@@ -493,6 +896,52 @@ export function placeBid(
   return result;
 }
 
+function restoreBidReviews() {
+  const awards = db.prepare(
+    `SELECT w.id,w.quantity,ai.id AS item_id,ai.asset_id,au.id AS auction_id
+     FROM awards w JOIN auction_items ai ON ai.id=w.auction_item_id
+     JOIN auctions au ON au.id=ai.auction_id JOIN assets ast ON ast.id=ai.asset_id
+     WHERE w.status='REVIEW_EXPIRED' AND au.rules_version=2 AND au.status='ENDED'
+       AND au.released_at IS NULL AND au.payment_due_at>?
+       AND ast.status NOT IN ('CANCELLED','CLEARANCE')
+     ORDER BY au.end_at,ai.id,w.rowid`,
+  ).all(now()) as {
+    id: string; quantity: number; item_id: string; asset_id: string; auction_id: string;
+  }[];
+  const unavailableItems = new Set<string>();
+  for (const award of awards) {
+    if (unavailableItems.has(award.item_id)) continue;
+    if (availableQuantity(award.asset_id) < award.quantity ||
+        otherLiveAuction(award.asset_id, award.auction_id)) {
+      unavailableItems.add(award.item_id);
+      continue;
+    }
+    db.prepare("UPDATE awards SET status='PENDING_APPROVAL',updated_at=? WHERE id=?")
+      .run(now(), award.id);
+    updateItemWinner(award.item_id);
+    refreshAsset(award.asset_id);
+    audit(null, "RESTORE_BID_REVIEW", "award", award.id);
+  }
+}
+
+function expireBidReviews(auctionId?: string, releasing = false) {
+  const expired = db.prepare(
+    `SELECT w.id,w.auction_item_id,ai.asset_id,ai.auction_id
+     FROM awards w JOIN auction_items ai ON ai.id=w.auction_item_id
+     JOIN auctions au ON au.id=ai.auction_id
+     WHERE w.status='PENDING_APPROVAL' AND (? OR au.payment_due_at<=?)
+       AND (? IS NULL OR ai.auction_id=?)`,
+  ).all(Number(releasing), now(), auctionId ?? null, auctionId ?? null) as {
+    id: string; auction_item_id: string; asset_id: string; auction_id: string;
+  }[];
+  for (const award of expired) {
+    db.prepare("UPDATE awards SET status='REVIEW_EXPIRED',updated_at=? WHERE id=?").run(now(), award.id);
+    updateItemWinner(award.auction_item_id);
+    returnReviewedStock(award.auction_id, award.asset_id);
+    audit(null, "EXPIRE_BID_REVIEW", "award", award.id);
+  }
+}
+
 export function releaseResults(id: string, actorId: string) {
   db.transaction(() => {
     const a = db
@@ -510,6 +959,7 @@ export function releaseResults(id: string, actorId: string) {
         400,
         "Batas pembayaran telah lewat. Hasil tidak dapat dirilis tanpa waktu bayar.",
       );
+    expireBidReviews(id, true);
     const settings = db
       .prepare("SELECT * FROM app_settings WHERE id='papandayan'")
       .get() as { payment_instructions: string; pickup_instructions: string };
@@ -590,6 +1040,8 @@ export function tick() {
     .all(now()) as AuctionRow[])
     effectiveStatus(a);
   db.transaction(() => {
+    expireBidReviews();
+    restoreBidReviews();
     const due = db
       .prepare(
         `SELECT w.id FROM awards w JOIN auction_items ai ON ai.id=w.auction_item_id JOIN auctions au ON au.id=ai.auction_id

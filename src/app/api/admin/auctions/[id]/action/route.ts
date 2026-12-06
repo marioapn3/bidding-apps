@@ -5,6 +5,7 @@ import {
   tick,
   closeAuction,
   releaseResults,
+  reviewBid,
   refreshAsset,
   syncAuctionItems,
   type AuctionRow,
@@ -17,7 +18,13 @@ export async function POST(
     const admin = await requireAdmin();
     tick();
     const { id } = await params;
-    const { action } = await req.json();
+    const { action, award_id } = await req.json();
+    if (action === "approve_bid" || action === "reject_bid") {
+      if (typeof award_id !== "string")
+        throw new ApiError(400, "Pilih tawaran yang akan ditinjau.");
+      reviewBid(id, award_id, action === "approve_bid", admin.id);
+      return Response.json({ ok: true });
+    }
     db.transaction(() => {
       const a = db.prepare("SELECT * FROM auctions WHERE id=?").get(id) as
         | AuctionRow

@@ -80,7 +80,8 @@ export default function AuctionsPage() {
         </table>
       </div>
       <p>
-        Listing tanpa foto/kondisi/harga/Limit tidak dibuka. Lengkapi di{" "}
+        Listing tanpa harga/Limit atau stok tidak dibuka. Foto dan kondisi
+        opsional, tapi disarankan dilengkapi di{" "}
         <Link href="/admin/assets">Assets</Link>. Clearance 30–31 Desember di
         luar aplikasi.
       </p>
